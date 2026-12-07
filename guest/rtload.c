@@ -121,11 +121,17 @@ static void *logger_thread(void *arg)
         if (g_stop)
             break;
         if (g_inversion) {
-            /* Hold the lock for 50 ms: the worker (higher priority) will
-               block on it while this low-priority thread runs. */
+            /* Classic priority inversion: wake the worker WHILE holding
+               the lock, so it blocks on the mutex (THMUTEX) for the whole
+               50 ms burn.  (Locking, burning and unlocking BEFORE the
+               sem_post would release the mutex before the worker ever
+               tries to take it, so no contention would occur at all.) */
             pthread_mutex_lock(&g_lock);
+            sem_post(&g_sem);
+            ++g_logger_posts;
             burn_us(50000);
             pthread_mutex_unlock(&g_lock);
+            continue;
         }
         sem_post(&g_sem);
         ++g_logger_posts;

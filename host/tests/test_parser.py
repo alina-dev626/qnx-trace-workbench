@@ -139,6 +139,74 @@ class TestNonWideMode(unittest.TestCase):
         result = tw.analyze(header, events, names, min_overlap_s=0.0)
         self.assertEqual(len(result["inversions"]), 1)
 
+    def test_mutex_wait_is_an_inversion(self):
+        # A high-priority thread blocked on a mutex (THMUTEX) for 5 ms
+        # while a lower-priority thread runs is a priority inversion,
+        # and the finding records the wait state.
+        text = ("  TRACE_CYCLES_PER_SEC:: 1000000\n"
+                "t:0x0 CPU:00 THREAD          :THRUNNING          pid:1 tid:1 priority:10 policy:2\n"
+                "t:0x0 CPU:00 THREAD          :THMUTEX            pid:2 tid:1 priority:20 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRUNNING          pid:2 tid:1 priority:20 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRECEIVE          pid:1 tid:1 priority:10 policy:2\n"
+                "t:0x1388 CPU:00 THREAD          :THRECEIVE          pid:2 tid:1 priority:20 policy:1\n")
+        header, events, names = tw.parse_trace(text)
+        result = tw.analyze(header, events, names)
+        self.assertEqual(len(result["inversions"]), 1)
+        f = result["inversions"][0]
+        self.assertEqual(f["wait_state"], "THMUTEX")
+        self.assertEqual(f["ready_pid"], 2)
+        self.assertEqual(f["run_pid"], 1)
+        self.assertAlmostEqual(f["overlap_s"], 0.005, delta=0.001)
+
+    def test_semaphore_wait_is_not_an_inversion(self):
+        # Same shape, but the high-priority thread is parked on a
+        # semaphore (THSEM) waiting for work: not a priority inversion.
+        text = ("  TRACE_CYCLES_PER_SEC:: 1000000\n"
+                "t:0x0 CPU:00 THREAD          :THRUNNING          pid:1 tid:1 priority:10 policy:2\n"
+                "t:0x0 CPU:00 THREAD          :THSEM              pid:2 tid:1 priority:20 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRUNNING          pid:2 tid:1 priority:20 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRECEIVE          pid:1 tid:1 priority:10 policy:2\n"
+                "t:0x1388 CPU:00 THREAD          :THRECEIVE          pid:2 tid:1 priority:20 policy:1\n")
+        header, events, names = tw.parse_trace(text)
+        result = tw.analyze(header, events, names)
+        self.assertEqual(result["inversions"], [])
+
+    def test_mutex_wait_vs_idle_is_not_an_inversion(self):
+        # A mutex waiter overlapped only by the priority-0 idle thread
+        # is not an inversion: the CPU is simply idle, nobody is being
+        # delayed.  But a READY thread overlapped by the idle thread is
+        # still an inversion (it should have preempted it).
+        text = ("  TRACE_CYCLES_PER_SEC:: 1000000\n"
+                "t:0x0 CPU:00 THREAD          :THRUNNING          pid:1 tid:1 priority:0 policy:1\n"
+                "t:0x0 CPU:00 THREAD          :THMUTEX            pid:2 tid:1 priority:20 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRUNNING          pid:2 tid:1 priority:20 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRECEIVE          pid:1 tid:1 priority:0 policy:1\n"
+                "t:0x1388 CPU:00 THREAD          :THRECEIVE          pid:2 tid:1 priority:20 policy:1\n")
+        header, events, names = tw.parse_trace(text)
+        result = tw.analyze(header, events, names)
+        self.assertEqual(result["inversions"], [])
+        # Same shape with THREADY instead of THMUTEX: still flagged.
+        text = text.replace("THMUTEX", "THREADY")
+        header, events, names = tw.parse_trace(text)
+        result = tw.analyze(header, events, names)
+        self.assertEqual(len(result["inversions"]), 1)
+
+    def test_name_last_wins_after_exec(self):
+        # A child still carries the parent's image name right after fork
+        # (bin/sh); after exec it is the real program (tmp/rtload).
+        # The report must show the post-exec name.
+        text = ("  TRACE_CYCLES_PER_SEC:: 1000000\n"
+                "t:0x0 CPU:00 THREAD          :THRUNNING          pid:100 tid:1 priority:10 policy:2\n"
+                "    pid:100\n"
+                "    name:bin/sh\n"
+                "t:0x100000 CPU:00 THREAD          :THREADY            pid:100 tid:1 priority:10 policy:2\n"
+                "    pid:100\n"
+                "    name:tmp/rtload\n")
+        header, events, names = tw.parse_trace(text)
+        self.assertEqual(names.get(100), "tmp/rtload")
+        result = tw.analyze(header, events, names)
+        self.assertEqual(result["threads"][0].name, "tmp/rtload")
+
 
 class TestCli(unittest.TestCase):
     def test_cli_writes_html_and_json(self):

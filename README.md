@@ -26,34 +26,39 @@ Everything here only works because the target is QNX:
 
 | Path | What it is | Status |
 | --- | --- | --- |
-| `host/traceworkbench.py` | Trace analyzer: parses `traceprinter` text, builds per-thread timelines, per-process CPU share, flags likely priority inversions, writes a self-contained HTML timeline + JSON summary. Stdlib only. | **Tested** — 15 unit tests pass (see below). |
-| `host/run_workbench.sh` | End-to-end driver: compile `rtload` → build image → boot QEMU → capture trace → report. | Written, **not yet run** (needs SDP). |
-| `guest/rtload.c` | Multi-threaded real-time demo load (worker/logger/monitor, optional `--inversion` mode). | Written from the QNX 8.0 docs, **not yet compiled** (needs `qcc`). |
-| `qemu/build-image.sh`, `qemu/run.sh`, `qemu/setup-ssh.sh` | Image build, QEMU launch (user networking, SSH on host port 2222), guest sshd fix. Adapted from the tutorial below; `-m 512M` for low-memory hosts. | Transcribed, **not yet run** (needs SDP). |
+| `host/traceworkbench.py` | Trace analyzer: parses `traceprinter` text, builds per-thread timelines, per-process CPU share, flags likely priority inversions, writes a self-contained HTML timeline + JSON summary. Stdlib only. | **Tested** — 19 unit tests pass (see below). |
+| `host/run_workbench.sh` | End-to-end driver: compile `rtload` → build image → boot QEMU → capture trace → report. | **Tested end to end** — clean and `--inversion` runs both exit 0 and produce `~/traces/report.html`. |
+| `guest/rtload.c` | Multi-threaded real-time demo load (worker/logger/monitor, optional `--inversion` mode). | **Compiled with `qcc` and run on QNX 8.0 in QEMU** — 897 iters / 10 s clean, 164 iters / 10 s in inversion mode. |
+| `qemu/build-image.sh`, `qemu/run.sh`, `qemu/setup-ssh.sh` | Image build, QEMU launch (user networking, SSH on host port 2222), guest sshd fix. Adapted from the tutorial below; `-m 512M` for low-memory hosts. | **Tested** — image builds, QNX 8.0 boots, SSH works (key `~/.ssh/id_ed25519`, `-o IdentitiesOnly=yes`). |
 | `host/tests/` | Tests + fixtures, including the tutorial's verbatim trace lines and a deterministic synthetic trace with a known 5 ms inversion. | **Passing**. |
 
 ## Status (2026-12-07)
 
 - [x] myQNX account + QNX Everywhere license (SDP 8.0, non-commercial) — deployed.
-- [x] Host analyzer + tests — done and passing.
-- [x] Demo load, image/QEMU scripts, end-to-end driver — written.
-- [ ] **Blocked: QNX SDP 8.0 install.** The Software Center installer and
-  the SDP packages download only with a myQNX login, and every
-  `qnxsoftwarecenter_clt` operation (`-syncLicenseKeys`, `-mirror`,
-  `-installBaseline`, `-addLicenseKey`) requires the myQNX username and
-  password. There is no serial-number-only activation and no public
-  mirror. The installer URL is
-  `https://qnx.com/download/download/79441/qnx-setup-2.0.4-202501021438-linux.run`
-  (QNX Software Center 2.0.4, Linux hosts); an anonymous download returns
-  the login page. Once the toolchain is installed, the remaining steps
-  are the ones in "Run it" below.
-- [ ] QEMU boot + hello world, demo video, Devpost submission.
+- [x] SDP 8.0 installed (`~/qnx800`, baseline `com.qnx.qnx800`
+  8.0.0.00141T202311271501L); `qcc`, `mkqnximage`, `traceprinter` all work.
+  Note: the Software Center stores its license file under
+  `/root/.qnx/license/`; `qcc` looks in `$HOME/.qnx/license/`, so copy the
+  license directory there or `qcc` fails with "no valid license".
+- [x] Host analyzer + tests — done, 19/19 passing.
+- [x] Demo load compiled and run on QNX 8.0 in QEMU; image builds with
+  `mkqnximage`; QEMU boots (TCG, `-m 512M`, user networking, SSH on host
+  port 2222); `tracelogger` captures and `traceprinter` decodes.
+- [x] End-to-end driver verified: `./host/run_workbench.sh` and
+  `./host/run_workbench.sh --inversion` both exit 0 and produce
+  `~/traces/report.html` + `report.json`.
+- [x] Priority-inversion demo verified: in `--inversion` mode the top
+  finding is the designed one — the prio-20 worker blocked on the mutex
+  (THMUTEX) while the prio-10 logger holds it and burns 50 ms — while a
+  clean run's largest inversion is ~2.6 ms of scheduling noise. The
+  measured overlap varies run to run (5–51 ms) with TCG timing and SSH
+  activity; a console capture (no SSH) tends to give the larger value.
+- [ ] Demo video, Devpost submission.
 
-## Run it (once SDP 8.0 is installed)
+## Run it
 
 ```bash
-# 1. Install SDP 8.0 (needs a myQNX login; see the QNX headless-install docs)
-#    and verify the tools:
+# 1. Verify the tools (SDP 8.0 installed at ~/qnx800):
 source ~/qnx800/qnxsdp-env.sh
 which qcc mkqnximage traceprinter
 
@@ -90,11 +95,14 @@ cd host && python3 -m unittest discover -s tests -v
   state of the first event holds until the next. Running / ready /
   blocked time is summed per thread and per process.
 - **Priority inversions.** A thread is `THREADY` (runnable, waiting for a
-  CPU) while a strictly lower-priority thread is `THRUNNING` on the same
-  CPU. Overlaps under 0.1 ms are preemption latency and are ignored
-  (`--min-overlap-ms` changes this). This is a scheduling-level check: a
-  mutex-based inversion shows up as the waiter being blocked, and is a
-  future extension.
+  CPU) or `THMUTEX` (blocked on a mutex) while a strictly lower-priority
+  thread is `THRUNNING` on the same CPU. Overlaps under 0.1 ms are
+  preemption latency and are ignored (`--min-overlap-ms` changes this).
+  Semaphore/condition waits (`THSEM`, `THCONDVAR`, …) are deliberately
+  not counted — a thread parked on a semaphore is waiting for work, not
+  delayed by priority. A `THMUTEX` overlap where the running thread has
+  priority 0 (the idle thread) is also ignored: the CPU was simply idle.
+  This is a scheduling-level check.
 
 ## Acknowledgements
 

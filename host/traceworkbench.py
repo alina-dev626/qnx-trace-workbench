@@ -56,6 +56,13 @@ POLICIES = {1: "SCHED_FIFO", 2: "SCHED_RR", 3: "SCHED_OTHER", 4: "SCHED_SPORADIC
 
 RUNNING = "THRUNNING"
 READY = "THREADY"
+# States in which a thread is waiting and a lower-priority thread running
+# is a priority inversion.  THREADY is the classic case (runnable, no CPU).
+# THMUTEX is the mutex case: a high-priority thread blocked on a mutex
+# while a lower-priority thread runs.  THSEM/THRECEIVE/THCONDVAR are NOT
+# counted: a thread parked on a semaphore or message receive is waiting
+# for work, not delayed by priority.
+WAITING = (READY, "THMUTEX")
 
 
 class Event:
@@ -101,6 +108,9 @@ def parse_trace(text):
             i += 1
             continue
         # Multi-line name event: "    pid:<n>" then "    name:<text>" within 2 lines.
+        # Last name wins: right after fork a child still carries the parent's
+        # image name (e.g. bin/sh); after exec it becomes the real program
+        # (e.g. tmp/rtload).  Keeping the first name mislabels the process.
         nm = NAME_PID_RE.match(line)
         if nm:
             pid = int(nm.group(1))
@@ -108,7 +118,7 @@ def parse_trace(text):
                 if j < len(lines):
                     n2 = NAME_RE.match(lines[j])
                     if n2:
-                        names.setdefault(pid, n2.group(1))
+                        names[pid] = n2.group(1)
                         break
             i += 1
             continue
@@ -226,11 +236,12 @@ def analyze(header, events, names, min_overlap_s=0.0001):
 def find_inversions(threads, cps, min_overlap_s=0.0001):
     """Flag likely priority inversions.
 
-    A thread is READY (waiting for a CPU) while a strictly lower-priority
-    thread is RUNNING on the same CPU.  Overlaps shorter than
-    ``min_overlap_s`` (default 100 us) are preemption latency, not real
-    inversions, and are ignored.  Returns a list of findings with the
-    worst overlap per (ready thread, running thread) pair.
+    A thread is WAITING (THREADY, or THMUTEX blocked on a mutex) while a
+    strictly lower-priority thread is RUNNING on the same CPU.  Overlaps
+    shorter than ``min_overlap_s`` (default 100 us) are preemption latency,
+    not real inversions, and are ignored.  Returns a list of findings with
+    the worst overlap per (ready thread, running thread) pair.  Each finding
+    records which wait state the delayed thread was in (``wait_state``).
     """
     # Build per-CPU running intervals: (start_s, end_s, priority, pid, tid).
     running_by_cpu = defaultdict(list)
@@ -248,10 +259,17 @@ def find_inversions(threads, cps, min_overlap_s=0.0001):
         if st.priority is None:
             continue
         for (s, e, state, cpu) in st.intervals:
-            if state != READY:
+            if state not in WAITING:
                 continue
             for (rs, re_, rprio, rpid, rtid) in running_by_cpu.get(cpu, []):
                 if rprio >= st.priority:
+                    continue
+                # Mutex waits only: a priority-0 (idle) thread running
+                # while someone waits on a mutex is not an inversion --
+                # the CPU is simply idle (the lock holder is not runnable
+                # on this CPU).  A READY thread, by contrast, should
+                # always preempt the idle thread, so it still counts.
+                if state == "THMUTEX" and rprio == 0:
                     continue
                 if re_ <= s or rs >= e:
                     continue
@@ -264,7 +282,8 @@ def find_inversions(threads, cps, min_overlap_s=0.0001):
                                   "ready_priority": st.priority,
                                   "run_pid": rpid, "run_tid": rtid,
                                   "run_priority": rprio, "cpu": cpu,
-                                  "overlap_s": overlap}
+                                  "overlap_s": overlap,
+                                  "wait_state": state}
     return sorted(worst.values(), key=lambda f: -f["overlap_s"])
 
 
