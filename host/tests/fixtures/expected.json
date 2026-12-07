@@ -1,0 +1,32 @@
+{
+ "span_s": 0.1,
+ "threads": {
+  "100/1": {
+   "run_s": 0.071,
+   "ready_s": 0.013,
+   "blocked_s": 0.016
+  },
+  "100/2": {
+   "run_s": 0.038,
+   "ready_s": 0.013,
+   "blocked_s": 0.049
+  },
+  "1/1": {
+   "run_s": 0.012,
+   "ready_s": 0.0,
+   "blocked_s": 0.088
+  }
+ },
+ "inversions": [
+  {
+   "ready_pid": 100,
+   "ready_tid": 1,
+   "ready_priority": 20,
+   "run_pid": 100,
+   "run_tid": 2,
+   "run_priority": 10,
+   "cpu": 0,
+   "overlap_s": 0.005
+  }
+ ]
+}

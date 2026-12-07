@@ -1,0 +1,8 @@
+  TRACE_CYCLES_PER_SEC:: 2648529944
+ TRACE_TRACELOGGER_ARGS:: tracelogger -w -s 3 -f /tmp/test.kev
+t:0x128a4c0787 CPU:01 THREAD          :THSEM              pid:725013 tid:4 priority:10 policy:2
+t:0x128a920384 CPU:00 THREAD          :THREADY            pid:725013 tid:4 priority:10 policy:2
+t:0x128acf8778 CPU:01 THREAD          :THRUNNING          pid:725013 tid:4 priority:10 policy:2
+t:0x128b500000 CPU:01 THREAD          :THRECEIVE          pid:725013 tid:4 priority:10 policy:2
+    pid:725013
+    name:system/bin/tracelogger
